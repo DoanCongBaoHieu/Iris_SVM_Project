@@ -1,14 +1,14 @@
 const COMPONENT_PATHS = {
     "account-modal": "components/account-modal.html?v=1",
-    "api-footer": "components/api-footer.html?v=14",
+    "api-footer": "components/api-footer.html?v=15",
     "batch-prediction": "components/batch-prediction.html?v=10",
     "contact-footer": "components/contact-footer.html?v=3",
     dataset: "components/dataset.html?v=11",
     evaluation: "components/evaluation.html?v=15",
-    header: "components/header.html?v=17",
-    history: "components/history.html?v=10",
+    header: "components/header.html?v=18",
+    history: "components/history.html?v=11",
     "model-info": "components/model-info.html?v=13",
-    prediction: "components/prediction.html?v=16",
+    prediction: "components/prediction.html?v=18",
     process: "components/process.html?v=8",
     "svm-theory": "components/svm-theory.html?v=10"
 };
@@ -40,18 +40,18 @@ function loadScript(src) {
 
 document.addEventListener("DOMContentLoaded", async () => {
     const page = document.body;
-    if (!localStorage.getItem("user_id") || !localStorage.getItem("username")) {
-        window.location.replace(new URL("login.html?v=11", document.baseURI));
-        return;
-    }
-
     const componentNames = (page.dataset.components || "")
         .split(",")
         .map(name => name.trim())
         .filter(Boolean);
-    const components = ["header", "account-modal", ...componentNames];
+    const components = ["header", ...componentNames];
 
     try {
+        const access = await irisAccess.initialize();
+        if (access === false) location.replace("login.html");
+        if (!access) return;
+        if (!irisAccess.isGuest()) components.push("account-modal");
+
         const uniqueComponents = [...new Set(components)];
         const unknownComponents = uniqueComponents.filter(name => !COMPONENT_PATHS[name]);
         if (unknownComponents.length) {
@@ -59,12 +59,27 @@ document.addEventListener("DOMContentLoaded", async () => {
         }
 
         await Promise.all(uniqueComponents.map(loadComponent));
-        await loadScript("site-shell.js?v=14");
+        if (irisAccess.isGuest()) {
+            const history = document.getElementById("comp-history");
+            const emptyState = document.getElementById("guest-history-template");
+            if (history && emptyState) history.replaceChildren(emptyState.content.cloneNode(true));
+            document.getElementById("guest-prediction-note")?.classList.remove("hidden");
+        }
+        await loadScript("site-shell.js?v=16");
 
         for (const src of (page.dataset.scripts || "").split(",").map(item => item.trim()).filter(Boolean)) {
             await loadScript(src);
         }
     } catch (error) {
         console.error("Unable to initialize the page:", error);
+        const status = document.createElement("p");
+        status.setAttribute("role", "alert");
+        status.textContent = "Không thể tải trang. Vui lòng thử tải lại.";
+        page.prepend(status);
     }
+});
+
+// Never restore stale account UI or guest results from a browser back/forward snapshot.
+window.addEventListener("pageshow", event => {
+    if (event.persisted) location.reload();
 });

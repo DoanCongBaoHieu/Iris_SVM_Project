@@ -12,9 +12,7 @@
         "petal_length",
         "petal_width"
     ];
-    const API_BASE_URL = (window.location.hostname === "localhost" || window.location.hostname === "127.0.0.1")
-        ? "http://localhost:8000"
-        : "https://iris-svm-api-oar1.onrender.com";
+    const API_BASE_URL = irisAccess.baseUrl;
 
     const fileInput = document.getElementById("batch-file-input");
     const dropZone = document.getElementById("batch-drop-zone");
@@ -189,8 +187,7 @@
     }
 
     function getCurrentUserId() {
-        const value = Number(localStorage.getItem("user_id"));
-        return Number.isInteger(value) && value > 0 ? String(value) : "";
+        return irisAccess.member ? String(irisAccess.member.user_id) : "";
     }
 
     function batchStateKey(userId) {
@@ -644,11 +641,7 @@
 
     runButton.addEventListener("click", async () => {
         if (!selectedFile || !parsedRows?.length || isPredicting) return;
-        const userId = Number(localStorage.getItem("user_id"));
-        if (!Number.isInteger(userId) || userId <= 0) {
-            setStatus("Phiên đăng nhập không hợp lệ. Vui lòng đăng nhập lại.", "error");
-            return;
-        }
+        const userId = getCurrentUserId();
 
         runButton.disabled = true;
         isPredicting = true;
@@ -665,12 +658,10 @@
         try {
             let data = { results: [], counts: {}, kernel_used: selectedKernel, inference_time_ms: null };
             if (validRows.length) {
-                const response = await fetch(`${API_BASE_URL}/predict/batch`, {
+                const response = await irisAccess.request(`${API_BASE_URL}/predict/batch`, {
                     method: "POST",
                     headers: { "Content-Type": "application/json" },
-                    credentials: "include",
                     body: JSON.stringify({
-                        user_id: userId,
                         kernel: selectedKernel,
                         samples: validRows.map(row => row.sample)
                     })
@@ -679,13 +670,15 @@
                 if (!response.ok) throw new Error(getErrorMessage(data, "Không thể chạy dự đoán hàng loạt."));
                 if (data.kernel_used !== selectedKernel) throw new Error("Backend trả về model khác với kernel đã chọn.");
             }
-            if (validRows.length && getCurrentUserId() !== String(userId)) {
+            if (validRows.length && getCurrentUserId() !== userId) {
                 throw new Error("Tài khoản đã thay đổi trong lúc dự đoán; kết quả không được lưu vào phiên khác.");
             }
             showResults(data, parsedRows);
             if (validRows.length > 0) {
-                if (persistBatchState(String(userId))) {
-                    setStatus(`Dự đoán thành công ${validRows.length} mẫu. Kết quả được lưu trong phiên này.`, "success");
+                const saved = userId && persistBatchState(userId);
+                if (!userId || saved) {
+                    const summary = "Dự đoán thành công " + validRows.length + " mẫu.";
+                    setStatus(saved ? summary + " Kết quả được lưu trong phiên này." : summary, "success");
                 }
             } else {
                 setStatus("Không có dòng hợp lệ để dự đoán. Dòng lỗi vẫn được hiển thị bên dưới.", "error");
@@ -743,19 +736,6 @@
             result.error ? "Sai dữ liệu" : result.prediction_time_ms
         ]);
         downloadCsv("iris_batch_results.csv", [headers, ...rows]);
-    });
-
-    window.addEventListener("storage", event => {
-        if (event.key !== "user_id" || !resultOwnerId || event.newValue === resultOwnerId) return;
-        removeBatchState(resultOwnerId);
-        selectedFile = null;
-        restoredFileName = "";
-        parsedRows = null;
-        fileInput.value = "";
-        fileDetails.hidden = true;
-        runButton.disabled = true;
-        clearResults();
-        setStatus("Tài khoản đã thay đổi; đã xóa kết quả Batch của phiên trước.", "error");
     });
 
     restoreBatchState();

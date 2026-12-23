@@ -1,10 +1,5 @@
-const API_BASE_URL =
-    (window.location.hostname === "localhost" ||
-     window.location.hostname === "127.0.0.1")
-        ? "http://localhost:8000"
-        : "https://iris-svm-api-oar1.onrender.com";
-
-const auth0LoginButton = document.getElementById("auth0-login-button");
+const API_BASE_URL = irisAccess.baseUrl;
+const guestButton = document.getElementById("guest-login-button");
 const loginButton = document.getElementById("login-button");
 const usernameInput = document.getElementById("login-username");
 const passwordInput = document.getElementById("login-password");
@@ -48,6 +43,7 @@ function hideLoginError() {
 
 
 async function login() {
+    if (loginButton.disabled) return;
     hideLoginError();
 
     const username = usernameInput.value.trim();
@@ -59,6 +55,7 @@ async function login() {
     }
 
     loginButton.disabled = true;
+    guestButton.disabled = true;
     loginButton.textContent = "Đang đăng nhập...";
 
     try {
@@ -81,13 +78,8 @@ async function login() {
             );
         }
 
-        // Lưu thông tin người dùng sau khi đăng nhập thành công
-        localStorage.removeItem("auth_provider");
-        localStorage.setItem("user_id", data.user_id);
-        localStorage.setItem("username", data.username);
-
-        // Chuyển sang trang chính
-        window.location.href = "index.html";
+        irisAccess.startMember(data.access_token);
+        window.location.replace("index.html");
 
     } catch (error) {
         console.error("Lỗi đăng nhập:", error);
@@ -98,6 +90,7 @@ async function login() {
 
     } finally {
         loginButton.disabled = false;
+        guestButton.disabled = false;
         loginButton.textContent = "Đăng nhập";
     }
 }
@@ -105,14 +98,10 @@ async function login() {
 
 loginButton.addEventListener("click", login);
 
-auth0LoginButton.addEventListener("click", () => {
-    window.location.assign(
-        `${API_BASE_URL}/auth/login?returnTo=${encodeURIComponent(
-            `${API_BASE_URL}/auth/complete`
-        )}`
-    );
+guestButton.addEventListener("click", () => {
+    irisAccess.startGuest();
+    window.location.replace("index.html");
 });
-
 
 // Cho phép nhấn Enter để đăng nhập
 [usernameInput, passwordInput].forEach(input => {

@@ -1,5 +1,5 @@
 # === 1. IMPORTS ===
-from sqlalchemy import Column, DateTime, Float, ForeignKey, Integer, String, Text
+from sqlalchemy import BigInteger, Column, DateTime, Float, ForeignKey, Integer, String, Text
 from sqlalchemy.sql import func
 from sqlalchemy.orm import relationship
 
@@ -13,7 +13,6 @@ class User(Base):
     id = Column(Integer, primary_key=True, index=True)
     username = Column(String(50), unique=True, nullable=False)
     password_hash = Column(String(255), nullable=False)
-    auth0_sub = Column(String(255), nullable=True)
     created_at = Column(
         DateTime,
         nullable=False,
@@ -24,6 +23,14 @@ class User(Base):
         "PredictionHistory",
         back_populates="user"
     )
+
+
+class LoginSession(Base):
+    __tablename__ = "login_sessions"
+
+    id = Column(String(43), primary_key=True)
+    user_id = Column(Integer, ForeignKey("users.id", ondelete="CASCADE"), nullable=False, index=True)
+    expires_at = Column(BigInteger, nullable=False, index=True)
 
 
 class PredictionHistory(Base):

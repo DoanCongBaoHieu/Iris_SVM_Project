@@ -684,3 +684,33 @@ body[data-page="introduction"] .contact-profile-image { border-color: var(--bord
     .batch-pagination { gap: 8px; }
     .batch-page-button { padding-inline: 9px; font-size: 11px; }
 }
+
+/* Guest access uses the same pastel palette as the account controls. */
+.guest-avatar { color: #704a8a; background: #f3e8fa; border-radius: 50%; padding: 3px; flex: none; }
+.guest-account { display: flex; align-items: center; flex-wrap: wrap; gap: 6px; }
+.guest-account a { text-decoration: none; }
+.user-account.is-guest .current-username { display: inline; }
+#logout-status:empty { display: none; }
+.guest-prediction-note {
+    margin: 10px 0 0; padding: 8px 12px; border-left: 2px solid #c8a8db;
+    background: #faf4ff; color: #5e377d; font-size: .85rem; border-radius: 4px;
+}
+.guest-prediction-note a { color: inherit; font-weight: 700; }
+.guest-history { text-align: center; padding: clamp(30px, 6vw, 64px) 18px; }
+.guest-history svg { color: #8056a0; }
+.guest-history h2 { margin: 12px 0; }
+.guest-history p { margin: 0 auto 22px; max-width: 46ch; }
+.guest-history-actions { display: flex; justify-content: center; flex-wrap: wrap; gap: 10px; }
+.guest-history-actions a {
+    border: 1px solid #9b77b7; border-radius: 10px; padding: 10px 16px;
+    color: #5e377d; text-decoration: none; font-weight: 700;
+}
+.guest-history-actions .guest-primary { background: #f1e4fa; }
+.guest-history-actions a:hover { background: #f6ecfc; }
+.guest-history-actions a:focus-visible { outline: 2px solid #7b519b; outline-offset: 3px; }
+
+@media (max-width: 560px) {
+    .guest-account { gap: 2px; }
+    .guest-account a, .guest-account button { padding-inline: 5px; font-size: 11px; }
+    .user-account.is-guest { gap: 4px; }
+}

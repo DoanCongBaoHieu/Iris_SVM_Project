@@ -24,9 +24,18 @@
                 <span data-api-status-text>&#272;ang k&#7871;t n&#7889;i API</span>
             </div>
             <div id="user-account" class="user-account hidden">
+                <svg id="guest-avatar" class="guest-avatar hidden" viewBox="0 0 24 24" width="24" height="24" fill="none" stroke="currentColor" stroke-width="1.7" aria-hidden="true">
+                    <circle cx="12" cy="8" r="3.5"/>
+                    <path d="M5 20v-1a5 5 0 0 1 5-5h4a5 5 0 0 1 5 5v1" stroke-linecap="round"/>
+                </svg>
                 <span id="current-username" class="current-username"></span>
                 <button type="button" id="change-password-button" class="change-password-button">T&#224;i kho&#7843;n</button>
                 <button type="button" id="logout-button" class="logout-button">Tho&#225;t</button>
+                <span id="guest-account" class="guest-account hidden">
+                    <a class="change-password-button" href="login-form.html" data-leave-guest>Đăng nhập</a>
+                    <button type="button" class="logout-button" data-leave-guest>Thoát chế độ khách</button>
+                </span>
+                <span id="logout-status" role="status"></span>
             </div>
         </div>
     </div>

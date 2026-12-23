@@ -7,11 +7,7 @@
 // 1. CÃ¡ÂºÂ¤U HÃƒÅ’NH API
 // ======================================================
 
-const API_BASE_URL =
-    (window.location.hostname === "localhost" ||
-     window.location.hostname === "127.0.0.1")
-        ? "http://localhost:8000"
-        : "https://iris-svm-api-oar1.onrender.com";
+const API_BASE_URL = irisAccess.baseUrl;
 
 const API_ENDPOINTS = {
     predict: `${API_BASE_URL}/predict`
@@ -265,8 +261,7 @@ async function requestAPI(
         method: method,
         headers: {
             "Content-Type": "application/json"
-        },
-        credentials: "include"
+        }
     };
 
 
@@ -278,7 +273,7 @@ async function requestAPI(
 
 
     const response =
-        await fetch(url, options);
+        await irisAccess.request(url, options);
 
 
     let responseData = null;
@@ -425,15 +420,6 @@ async function predictFlower() {
         document.querySelectorAll('input[name="prediction-kernel"]:checked')
     ).map(input => input.value);
 
-    const storedUserId = localStorage.getItem("user_id");
-    const userId = Number(storedUserId);
-
-    if (!storedUserId || !Number.isInteger(userId) || userId <= 0) {
-        showError("Phiên đăng nhập không hợp lệ. Vui lòng đăng nhập lại.");
-        return;
-    }
-
-
     // ----------------------------------------------
     // BÃ¡ÂºÂ­t loading
     // ----------------------------------------------
@@ -448,7 +434,6 @@ async function predictFlower() {
         // ------------------------------------------
 
         const requestData = {
-            user_id: userId,
             kernels,
             ...flowerData
         };
@@ -753,16 +738,16 @@ if (submitPasswordButton) {
         async function () {
 
             const userId =
-                localStorage.getItem("user_id");
+                irisAccess.member?.user_id;
 
             const currentPassword =
-                currentPasswordInput.value.trim();
+                currentPasswordInput.value;
 
             const newPassword =
-                newPasswordInput.value.trim();
+                newPasswordInput.value;
 
             const confirmPassword =
-                confirmPasswordInput.value.trim();
+                confirmPasswordInput.value;
 
 
             // ------------------------------------------
@@ -865,7 +850,7 @@ if (submitPasswordButton) {
 
             try {
 
-                const response = await fetch(
+                const response = await irisAccess.request(
                     `${API_BASE_URL}/change-password`,
                     {
                         method: "POST",
@@ -876,7 +861,6 @@ if (submitPasswordButton) {
                         },
 
                         body: JSON.stringify({
-                            user_id: Number(userId),
                             current_password:
                                 currentPassword,
                             new_password:
@@ -916,7 +900,7 @@ if (submitPasswordButton) {
 
 
                 setTimeout(
-                    closePasswordModal,
+                    () => irisAccess.leave(),
                     1200
                 );
 
@@ -1366,7 +1350,7 @@ async function loadPredictionHistory() {
     }
 
     const currentUserId =
-        localStorage.getItem("user_id");
+        irisAccess.member?.user_id;
 
     const userId = Number(currentUserId);
 
@@ -1411,7 +1395,7 @@ async function loadPredictionHistory() {
     try {
 
         const response =
-            await fetch(
+            await irisAccess.request(
                 `${API_BASE_URL}/history/${userId}`
             );
 
@@ -1514,7 +1498,7 @@ async function loadPredictionHistory() {
 }
 
 async function deleteHistoryRecord(historyId, button) {
-    const userId = localStorage.getItem("user_id");
+    const userId = irisAccess.member?.user_id;
     const record = historyData.find(item => item.id === historyId);
 
     if (!userId || !record) {
@@ -1567,7 +1551,7 @@ if (historyTableBody) {
 
 if (deleteAllHistoryButton) {
     deleteAllHistoryButton.addEventListener("click", async () => {
-        const userId = localStorage.getItem("user_id");
+        const userId = irisAccess.member?.user_id;
 
         if (!userId || historyData.length === 0) {
             return;

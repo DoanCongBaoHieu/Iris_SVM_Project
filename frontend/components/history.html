@@ -86,3 +86,18 @@
 
 
 </section>
+
+<template id="guest-history-template">
+    <section class="history-section guest-history" aria-labelledby="guest-history-title">
+        <svg width="46" height="46" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.5" aria-hidden="true">
+            <circle cx="12" cy="12" r="9"/>
+            <path d="M12 7v5l3 2" stroke-linecap="round" stroke-linejoin="round"/>
+        </svg>
+        <h2 id="guest-history-title">Bạn đang ở chế độ khách</h2>
+        <p>Các dự đoán trong chế độ khách sẽ không được lưu.<br>Đăng nhập để lưu và xem lại lịch sử dự đoán của bạn.</p>
+        <div class="guest-history-actions">
+            <a class="guest-primary" href="login-form.html" data-leave-guest>Đăng nhập</a>
+            <a href="index.html">Tiếp tục dự đoán</a>
+        </div>
+    </section>
+</template>

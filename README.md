@@ -6,7 +6,7 @@ This Iris classifier always predicts with a separately saved main SVM model. Lin
 
 - Nhập bốn đặc trưng của hoa: chiều dài và chiều rộng đài hoa, chiều dài và chiều rộng cánh hoa.
 - The main SVM always predicts; select any of four kernels to compare additional results.
-- Đăng nhập bằng Auth0; tài khoản cũ vẫn có thể đăng nhập bằng tên đăng nhập và mật khẩu.
+- Đăng nhập nội bộ bằng tên đăng nhập và mật khẩu, hoặc dự đoán với tư cách khách mà không lưu lịch sử.
 - Lưu/xem lịch sử dự đoán theo tài khoản.
 - Tìm hiểu dữ liệu Iris, quy trình học máy và các kernel SVM trên giao diện.
 
@@ -60,12 +60,13 @@ This command replaces the four optional comparison model files in `model/`.
 
 ### 3. Khởi chạy API
 
-Mở file `.env` ở thư mục gốc dự án và thay URL mẫu bằng **External Database URL**
-của PostgreSQL trong Render Dashboard. File `.env` đã được Git bỏ qua, vì vậy
-thông tin đăng nhập không bị commit. Chỉ cần thiết lập file này một lần:
+Sao chép `.env.example` thành `.env` và điền URL PostgreSQL của môi trường
+đang chạy. Dùng database riêng khi thử local; không dùng URL production.
+File `.env` được Git bỏ qua.
 
 ```env
 DATABASE_URL=postgresql://USER:PASSWORD@HOST:PORT/DATABASE
+IRIS_SESSION_SECRET=<secret ngẫu nhiên riêng cho backend>
 ```
 
 Không chia sẻ URL này vì nó chứa thông tin đăng nhập. Khi file `.env` đã được
@@ -79,18 +80,14 @@ API chạy tại `http://127.0.0.1:8000`. Tài liệu tương tác của API có
 
 Backend chỉ hỗ trợ PostgreSQL và sẽ báo lỗi rõ ràng nếu `DATABASE_URL` chưa được cấu hình.
 
-Auth0 onboarding đã lưu `AUTH0_DOMAIN`, `AUTH0_CLIENT_ID`, `AUTH0_CLIENT_SECRET`
-và `AUTH0_SECRET` vào `.env`. Không đưa các giá trị bí mật này vào frontend hoặc Git.
-Ở môi trường local, `AUTH0_APP_BASE_URL` mặc định là `http://localhost:8000`
-và `AUTH0_FRONTEND_URL` là `http://localhost:5500`. Khi triển khai, đặt
-`AUTH0_APP_BASE_URL` thành URL công khai của API và `AUTH0_FRONTEND_URL` thành URL
-công khai của frontend trong cấu hình môi trường backend. Callback Auth0 cần trỏ
-đến `<AUTH0_APP_BASE_URL>/auth/callback`; `APP_BASE_URL` do onboarding tạo không
-được dùng vì giá trị mặc định của nó không khớp cổng FastAPI.
+Tạo giá trị riêng cho `IRIS_SESSION_SECRET` bằng `python -c "import secrets; print(secrets.token_urlsafe(48))"`.
+Chỉ lưu secret ở backend (trong môi trường Render hoặc cấu hình local), không đưa vào frontend.
+Để thử local, đặt `DATABASE_URL` trong terminal trỏ tới một database PostgreSQL dành riêng cho kiểm thử;
+biến môi trường trong terminal ưu tiên hơn tệp cấu hình local.
 
-Tài khoản Auth0 được ánh xạ vào người dùng ứng dụng bằng mã subject ổn định
-(`sub`); chúng không tự động liên kết với tài khoản tên đăng nhập/mật khẩu cũ.
-Khi khởi động, backend tự thêm cột `auth0_sub` cho cơ sở dữ liệu hiện có.
+Backend tạo thêm bảng `login_sessions` để xác minh và thu hồi phiên. Không xóa
+hay sửa người dùng và lịch sử cũ; cột `auth0_sub` nếu đã tồn tại được giữ nguyên
+trong database nhưng không còn được ứng dụng sử dụng hoặc tạo mới.
 
 ### 4. Khởi chạy giao diện web
 
@@ -101,6 +98,17 @@ python -m http.server 5500 --directory frontend
 ```
 
 Mở `http://localhost:5500`. Khi chạy trên `localhost` hoặc `127.0.0.1`, frontend gọi API tại `http://localhost:8000`.
+
+### Kiểm thử truy cập
+
+Với cụm PostgreSQL kiểm thử tại `127.0.0.1:55439`, tạo database `iris_access_test`
+cho role `iris_local`. Kiểm thử này không dùng URL từ `.env`.
+
+```powershell
+.\.venv\Scripts\python.exe -m pip install httpx
+$env:IRIS_TEST_DATABASE_URL = "postgresql://iris_local@127.0.0.1:55439/iris_access_test"
+.\.venv\Scripts\python.exe -m unittest backend.test_access -v
+```
 
 ## Prediction API
 
@@ -116,9 +124,13 @@ Mở `http://localhost:5500`. Khi chạy trên `localhost` hoặc `127.0.0.1`, f
 }
 ```
 
-The response contains `main_result`, `main_prediction_time_ms`, `comparison_results`, and `comparison_times_ms`. `comparison_results` and `comparison_times_ms` are empty objects when no comparison kernels are selected. `user_id` is optional and saves the main prediction to the user's history when provided.
+The response contains `main_result`, `main_prediction_time_ms`, `comparison_results`, and `comparison_times_ms`. `comparison_results` and `comparison_times_ms` are empty objects when no comparison kernels are selected. Pass the bearer token returned by `POST /login` to save the main prediction to the signed-in member's history. Requests without credentials can predict without saving; invalid or expired credentials return HTTP 401. Client-supplied user IDs do not authorize requests.
 
-`GET /evaluation` reports the fixed 80/20 holdout metrics and five-fold stratified CV separately. CV uses only the 120 training samples; the 30-sample holdout remains reserved for the holdout table and confusion matrices. `
+`POST /predict/batch` accepts up to 500 samples for guests and members. Batch results are not written to history; the frontend only restores batch state for a verified member within the same tab. The API allows 60 single predictions and 10 batch requests per minute per client IP per worker.
+
+`GET /session` verifies the signed eight-hour session. `POST /logout` revokes it, and changing a password revokes all sessions for that member. History endpoints require the bearer token and reject access to any other account.
+
+`GET /evaluation` reports the fixed 80/20 holdout metrics and five-fold stratified CV separately. CV uses only the 120 training samples; the 30-sample holdout remains reserved for the holdout table and confusion matrices.
 
 ## Cấu trúc thư mục
 

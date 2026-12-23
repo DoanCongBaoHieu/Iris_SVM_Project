@@ -1,105 +1,127 @@
 # === 1. IMPORTS ===
+from contextlib import asynccontextmanager
 from datetime import datetime, timedelta, timezone
 import hashlib
 import json
-import logging
 import os
 import secrets
 import time
 from pathlib import Path
-from urllib.parse import urlencode
+from threading import Lock
 
 import bcrypt
-from auth0_fastapi.config import Auth0Config
-from auth0_fastapi.errors import register_exception_handlers
-from auth0_fastapi.server.routes import register_auth_routes, router as auth0_router
 from dotenv import load_dotenv
-from fastapi import Depends, FastAPI, HTTPException, Request, Response
+from fastapi import Depends, FastAPI, HTTPException, Request
 from fastapi.middleware.cors import CORSMiddleware
-from fastapi.responses import RedirectResponse
+from itsdangerous import BadData, URLSafeTimedSerializer
 import joblib
 import numpy as np
 from pydantic import BaseModel, Field
 from sqlalchemy import delete, func, inspect, select, text
 from sqlalchemy.orm import Session
-from starlette.middleware.sessions import SessionMiddleware
 
-from backend.auth0_clock_skew import create_auth_client
 from backend.database import Base, engine, get_db
 from backend.evaluation import get_evaluation_report
-from backend.models import PredictionHistory, User
+from backend.models import LoginSession, PredictionHistory, User
 
 # === 2. CONFIGURATION AND ENVIRONMENT ===
-logger = logging.getLogger(__name__)
 load_dotenv(Path(__file__).resolve().parents[1] / ".env")
 
-AUTH0_DOMAIN = os.getenv("AUTH0_DOMAIN")
-AUTH0_CLIENT_ID = os.getenv("AUTH0_CLIENT_ID")
-AUTH0_CLIENT_SECRET = os.getenv("AUTH0_CLIENT_SECRET")
-AUTH0_SECRET = os.getenv("AUTH0_SECRET")
-AUTH0_APP_BASE_URL = os.getenv(
-    "AUTH0_APP_BASE_URL",
-    "http://localhost:8000",
-).rstrip("/")
-AUTH0_FRONTEND_URL = os.getenv(
-    "AUTH0_FRONTEND_URL",
-    "http://localhost:5500",
-).rstrip("/")
+SESSION_TTL = 8 * 60 * 60
+session_secret = os.getenv("IRIS_SESSION_SECRET", "")
+if len(session_secret) < 32:
+    raise RuntimeError("Configure IRIS_SESSION_SECRET with a random secret (at least 32 characters).")
+session_signer = URLSafeTimedSerializer(
+    session_secret, salt="iris-member-session-v1",
+    signer_kwargs={"digest_method": hashlib.sha256},
+)
 
-missing_auth0_settings = [
-    setting
-    for setting, value in {
-        "AUTH0_DOMAIN": AUTH0_DOMAIN,
-        "AUTH0_CLIENT_ID": AUTH0_CLIENT_ID,
-        "AUTH0_CLIENT_SECRET": AUTH0_CLIENT_SECRET,
-        "AUTH0_SECRET": AUTH0_SECRET,
-    }.items()
-    if not value
-]
-if missing_auth0_settings:
-    raise RuntimeError(
-        "Missing Auth0 configuration: " + ", ".join(missing_auth0_settings)
-    )
 
-# === 3. APPLICATION AND AUTHENTICATION SETUP ===
+@asynccontextmanager
+async def lifespan(app: FastAPI):
+    create_database_tables()
+    yield
+
+
 app = FastAPI(
     title="Iris Classification API",
     description="API phân loại hoa Iris bằng nhiều thuật toán học máy",
-    version="1.0.0"
+    version="1.0.0",
+    lifespan=lifespan,
 )
 app.add_middleware(
     CORSMiddleware,
-
     allow_origins=[
         "http://127.0.0.1:5500",
         "http://localhost:5500",
         "https://iris-svm-frontend-alrz.onrender.com",
     ],
-
-    allow_credentials=True,
-    allow_methods=["*"],
-    allow_headers=["*"],
-)
-app.add_middleware(
-    SessionMiddleware,
-    secret_key=AUTH0_SECRET,
-    https_only=AUTH0_APP_BASE_URL.startswith("https://"),
-    same_site="lax",
+    allow_methods=["GET", "POST", "DELETE"],
+    allow_headers=["Authorization", "Content-Type"],
 )
 
-auth0_config = Auth0Config(
-    domain=AUTH0_DOMAIN,
-    client_id=AUTH0_CLIENT_ID,
-    client_secret=AUTH0_CLIENT_SECRET,
-    app_base_url=AUTH0_APP_BASE_URL,
-    secret=AUTH0_SECRET,
-    authorization_params={"scope": "openid profile email"},
-)
-app.state.config = auth0_config
-app.state.auth_client = create_auth_client(auth0_config)
-register_auth_routes(auth0_router, auth0_config)
-app.include_router(auth0_router)
-register_exception_handlers(app)
+
+@app.middleware("http")
+async def prevent_sensitive_response_caching(request: Request, call_next):
+    response = await call_next(request)
+    if request.url.path.startswith(("/predict", "/history", "/session", "/login", "/logout", "/change-password")):
+        response.headers["Cache-Control"] = "no-store"
+    return response
+
+
+# Fixed one-minute windows per client IP and route, per API worker.
+request_limits = {"/predict": 60, "/predict/batch": 10, "/login": 15}
+rate_counts: dict[tuple[str, str], int] = {}
+rate_window = -1
+rate_lock = Lock()
+
+
+def limit_requests(request: Request):
+    global rate_window
+    path = request.url.path
+    key = (path, request.client.host if request.client else "")
+    with rate_lock:
+        window = int(time.monotonic()) // 60
+        if window != rate_window:
+            rate_counts.clear()
+            rate_window = window
+        count = rate_counts.get(key, 0)
+        if count >= request_limits[path] or (count == 0 and len(rate_counts) >= 10_000):
+            raise HTTPException(429, "Quá nhiều yêu cầu. Vui lòng thử lại sau.", headers={"Retry-After": "60"})
+        rate_counts[key] = count + 1
+
+
+def unauthorized():
+    return HTTPException(401, "Phiên đăng nhập không hợp lệ hoặc đã hết hạn.", headers={"WWW-Authenticate": "Bearer"})
+
+
+def optional_session(request: Request, db: Session = Depends(get_db)) -> LoginSession | None:
+    values = request.headers.getlist("authorization")
+    if not values:
+        return None
+    scheme, _, token = values[0].partition(" ")
+    if len(values) != 1 or scheme.lower() != "bearer" or not token:
+        raise unauthorized()
+    try:
+        session_id = session_signer.loads(token, max_age=SESSION_TTL)
+    except BadData:
+        raise unauthorized() from None
+    session = db.get(LoginSession, session_id)
+    if session is None or session.expires_at <= int(time.time()):
+        raise unauthorized()
+    return session
+
+
+def require_session(session: LoginSession | None = Depends(optional_session)) -> LoginSession:
+    if session is None:
+        raise unauthorized()
+    return session
+
+
+def history_owner(user_id: int, session: LoginSession = Depends(require_session)):
+    if user_id != session.user_id:
+        raise HTTPException(403, "Bạn không có quyền truy cập lịch sử của tài khoản này.")
+    return user_id
 
 
 # === 4. MACHINE LEARNING MODELS ===
@@ -131,11 +153,6 @@ target_names = [
 
 # === 5. PYDANTIC SCHEMAS ===
 class IrisInput(BaseModel):
-    user_id: int | None = Field(
-        default=None,
-        description="ID người dùng"
-    )
-
     kernels: list[str] = Field(
         default_factory=list,
         description="Optional kernels to compare with the main SVM model"
@@ -177,7 +194,6 @@ class BatchIrisSample(BaseModel):
 
 
 class BatchPredictionInput(BaseModel):
-    user_id: int = Field(..., gt=0)
     kernels: list[str] = Field(default_factory=list, max_length=4)
     kernel: str | None = Field(default=None)
     samples: list[BatchIrisSample] = Field(..., min_length=1, max_length=500)
@@ -215,11 +231,6 @@ class LoginInput(BaseModel):
 
 
 class ChangePasswordInput(BaseModel):
-    user_id: int = Field(
-        ...,
-        description="ID người dùng"
-    )
-
     current_password: str = Field(
         ...,
         min_length=1,
@@ -234,32 +245,17 @@ class ChangePasswordInput(BaseModel):
     )
 
 # === 3. DATABASE INITIALIZATION ===
-@app.on_event("startup")
 def create_database_tables():
     Base.metadata.create_all(bind=engine)
-    columns = {
-        column["name"]
-        for column in inspect(engine).get_columns("users")
-    }
     history_columns = {
         column["name"]
         for column in inspect(engine).get_columns("prediction_history")
     }
     with engine.begin() as connection:
-        if "auth0_sub" not in columns:
-            connection.execute(
-                text("ALTER TABLE users ADD COLUMN auth0_sub VARCHAR(255)")
-            )
         if "comparison_kernels" not in history_columns:
             connection.execute(
                 text("ALTER TABLE prediction_history ADD COLUMN comparison_kernels TEXT")
             )
-        connection.execute(
-            text(
-                "CREATE UNIQUE INDEX IF NOT EXISTS "
-                "uq_users_auth0_sub ON users (auth0_sub)"
-            )
-        )
 
 
 # === 7. API ENDPOINTS ===
@@ -271,71 +267,18 @@ def root():
     }
 
 
-@app.get("/auth/complete")
-async def auth_complete(
-    request: Request,
-    response: Response,
-    db: Session = Depends(get_db),
-):
-    auth_client = request.app.state.auth_client
-    await auth_client.require_session(request, response)
-    profile = await auth_client.client.get_user(
-        store_options={"request": request, "response": response}
-    )
-    if not profile or not profile.get("sub"):
-        raise HTTPException(
-            status_code=401,
-            detail="Auth0 session does not include a user profile.",
-        )
-
-    auth0_sub = profile["sub"]
-    user = db.execute(
-        select(User).where(User.auth0_sub == auth0_sub)
-    ).scalar_one_or_none()
-    if user is None:
-        username = "auth0_" + hashlib.sha256(
-            auth0_sub.encode("utf-8")
-        ).hexdigest()[:44]
-        password_hash = bcrypt.hashpw(
-            secrets.token_bytes(32),
-            bcrypt.gensalt(),
-        ).decode("utf-8")
-        user = User(
-            username=username,
-            password_hash=password_hash,
-            auth0_sub=auth0_sub,
-        )
-        db.add(user)
-        db.commit()
-        db.refresh(user)
-
-    callback_data = urlencode({
-        "user_id": user.id,
-        "username": profile.get("name") or profile.get("email") or user.username,
-    })
-    return RedirectResponse(
-        url=f"{AUTH0_FRONTEND_URL}/auth-callback.html#{callback_data}",
-        status_code=303,
-        headers=response.headers,
-    )
-
-
-@app.get("/auth/after-logout")
-def auth_after_logout():
-    return RedirectResponse(
-        url=f"{AUTH0_FRONTEND_URL}/login-form.html",
-        status_code=303,
-    )
-
-
 @app.get("/evaluation")
 def model_evaluation():
     """Return separate fixed-holdout and train-only cross-validation results."""
     return get_evaluation_report()
 
 
-@app.post("/predict")
-def predict(data: IrisInput, db: Session = Depends(get_db)):
+@app.post("/predict", dependencies=[Depends(limit_requests)])
+def predict(
+    data: IrisInput,
+    session: LoginSession | None = Depends(optional_session),
+    db: Session = Depends(get_db),
+):
     features = np.array([[
         data.sepal_length,
         data.sepal_width,
@@ -384,17 +327,9 @@ def predict(data: IrisInput, db: Session = Depends(get_db)):
         )
         comparison_results[kernel] = target_names[prediction]
 
-    user = None
-    if data.user_id is not None:
-        user = db.execute(
-            select(User).where(User.id == data.user_id)
-        ).scalar_one_or_none()
-        if not user:
-            raise HTTPException(status_code=404, detail="User not found.")
-
-    if user is not None:
+    if session is not None:
         history = PredictionHistory(
-            user_id=user.id,
+            user_id=session.user_id,
             sepal_length=data.sepal_length,
             sepal_width=data.sepal_width,
             petal_length=data.petal_length,
@@ -412,11 +347,11 @@ def predict(data: IrisInput, db: Session = Depends(get_db)):
         "main_prediction_time_ms": round(prediction_time_ms, 4),
         "comparison_results": comparison_results,
         "comparison_times_ms": comparison_times_ms,
-        "history_saved": user is not None,
+        "history_saved": session is not None,
     }
 
-@app.post("/predict/batch")
-def predict_batch(data: BatchPredictionInput, db: Session = Depends(get_db)):
+@app.post("/predict/batch", dependencies=[Depends(limit_requests), Depends(optional_session)])
+def predict_batch(data: BatchPredictionInput):
     kernel = data.kernel if data.kernel is not None else "original"
     if kernel != "original" and kernel not in KERNEL_MODEL_FILES:
         raise HTTPException(
@@ -440,12 +375,6 @@ def predict_batch(data: BatchPredictionInput, db: Session = Depends(get_db)):
             status_code=422,
             detail="Unsupported kernels: " + ", ".join(unsupported_kernels),
         )
-
-    user = db.execute(
-        select(User).where(User.id == data.user_id)
-    ).scalar_one_or_none()
-    if not user:
-        raise HTTPException(status_code=404, detail="User not found.")
 
     features = np.array([
         [
@@ -550,6 +479,9 @@ def database_test(db: Session = Depends(get_db)):
 @app.post("/register")
 def register(data: RegisterInput, db: Session = Depends(get_db)):
     username = data.username.strip()
+    if len(username) < 3:
+        raise HTTPException(422, "Tên đăng nhập phải có ít nhất 3 ký tự.")
+    password = valid_bcrypt_password(data.password)
 
     existing_user = db.execute(
         select(User).where(func.lower(User.username) == username.lower())
@@ -562,7 +494,7 @@ def register(data: RegisterInput, db: Session = Depends(get_db)):
         )
 
     password_hash = bcrypt.hashpw(
-        data.password.encode("utf-8"),
+        password,
         bcrypt.gensalt()
     ).decode("utf-8")
 
@@ -582,100 +514,81 @@ def register(data: RegisterInput, db: Session = Depends(get_db)):
     }
 
 
-@app.post("/login")
-def login(
-    data: LoginInput,
-    db: Session = Depends(get_db)
-):
+def valid_bcrypt_password(password: str) -> bytes:
+    encoded = password.encode("utf-8")
+    if len(encoded) > 72:
+        raise HTTPException(422, "Mật khẩu không được vượt quá 72 byte UTF-8.")
+    return encoded
+
+
+def password_matches(password: str, stored_hash: str | None) -> bool:
+    if not stored_hash:
+        return False
     try:
-        username = data.username.strip()
+        return bcrypt.checkpw(password.encode("utf-8"), stored_hash.encode("utf-8"))
+    except ValueError:
+        return False
 
-        user = db.execute(
-            select(User).where(func.lower(User.username) == username.lower())
-        ).scalar_one_or_none()
 
-        if not user:
-            raise HTTPException(
-                status_code=401,
-                detail="Tên đăng nhập hoặc mật khẩu không đúng."
-            )
+@app.post("/login", dependencies=[Depends(limit_requests)])
+def login(data: LoginInput, db: Session = Depends(get_db)):
+    user = db.execute(
+        select(User).where(func.lower(User.username) == data.username.strip().lower())
+        .with_for_update()
+    ).scalar_one_or_none()
+    if not user or not password_matches(data.password, user.password_hash):
+        raise HTTPException(401, "Tên đăng nhập hoặc mật khẩu không đúng.")
 
-        if not user.password_hash:
-            raise Exception("password_hash của người dùng đang bị NULL.")
+    now = int(time.time())
+    db.execute(delete(LoginSession).where(LoginSession.expires_at <= now))
+    session = LoginSession(
+        id=secrets.token_urlsafe(32),
+        user_id=user.id,
+        expires_at=now + SESSION_TTL,
+    )
+    token = session_signer.dumps(session.id)
+    db.add(session)
+    db.commit()
+    return {
+        "message": "Đăng nhập thành công.",
+        "user_id": user.id,
+        "username": user.username,
+        "access_token": token,
+        "token_type": "bearer",
+    }
 
-        password_valid = bcrypt.checkpw(
-            data.password.encode("utf-8"),
-            user.password_hash.encode("utf-8")
-        )
 
-        if not password_valid:
-            raise HTTPException(
-                status_code=401,
-                detail="Tên đăng nhập hoặc mật khẩu không đúng."
-            )
+@app.get("/session")
+def current_session(session: LoginSession = Depends(require_session), db: Session = Depends(get_db)):
+    user = db.get(User, session.user_id)
+    return {"user_id": user.id, "username": user.username}
 
-        return {
-            "message": "Đăng nhập thành công.",
-            "user_id": user.id,
-            "username": user.username
-        }
 
-    except HTTPException:
-        raise
+@app.post("/logout")
+def logout(session: LoginSession = Depends(require_session), db: Session = Depends(get_db)):
+    db.delete(session)
+    db.commit()
+    return {"message": "Đã đăng xuất."}
 
-    except Exception as e:
-        logger.exception("Login failed")
 
-        raise HTTPException(
-            status_code=500,
-            detail=f"Lỗi đăng nhập: {type(e).__name__}: {str(e)}"
-        )
 @app.post("/change-password")
 def change_password(
     data: ChangePasswordInput,
-    db: Session = Depends(get_db)
+    session: LoginSession = Depends(require_session),
+    db: Session = Depends(get_db),
 ):
-    user = db.execute(
-        select(User).where(User.id == data.user_id)
-    ).scalar_one_or_none()
+    user = db.get(User, session.user_id, with_for_update=True)
+    if not password_matches(data.current_password, user.password_hash):
+        raise HTTPException(400, "Mật khẩu hiện tại không đúng.")
 
-    if not user:
-        raise HTTPException(
-            status_code=404,
-            detail="Không tìm thấy người dùng."
-        )
+    new_password = valid_bcrypt_password(data.new_password)
+    if password_matches(data.new_password, user.password_hash):
+        raise HTTPException(400, "Mật khẩu mới phải khác mật khẩu hiện tại.")
 
-    if not bcrypt.checkpw(
-        data.current_password.encode("utf-8"),
-        user.password_hash.encode("utf-8")
-    ):
-        raise HTTPException(
-            status_code=400,
-            detail="Mật khẩu hiện tại không đúng."
-        )
-
-    if bcrypt.checkpw(
-        data.new_password.encode("utf-8"),
-        user.password_hash.encode("utf-8")
-    ):
-        raise HTTPException(
-            status_code=400,
-            detail="Mật khẩu mới phải khác mật khẩu hiện tại."
-        )
-
-    new_password_hash = bcrypt.hashpw(
-        data.new_password.encode("utf-8"),
-        bcrypt.gensalt()
-    ).decode("utf-8")
-
-    user.password_hash = new_password_hash
-
+    user.password_hash = bcrypt.hashpw(new_password, bcrypt.gensalt()).decode("utf-8")
+    db.execute(delete(LoginSession).where(LoginSession.user_id == user.id))
     db.commit()
-    db.refresh(user)
-
-    return {
-        "message": "Đổi mật khẩu thành công."
-    }
+    return {"message": "Đổi mật khẩu thành công."}
 
 
 # === 6. HELPER FUNCTIONS ===
@@ -704,18 +617,10 @@ def deserialize_history_comparison_kernels(value):
 
 @app.get("/history/{user_id}")
 def get_prediction_history(
-    user_id: int,
+    user_id: int = Depends(history_owner),
     db: Session = Depends(get_db)
 ):
-    user = db.execute(
-        select(User).where(User.id == user_id)
-    ).scalar_one_or_none()
-
-    if not user:
-        raise HTTPException(
-            status_code=404,
-            detail="Không tìm thấy người dùng."
-        )
+    user = db.get(User, user_id)
 
     histories = db.execute(
         select(PredictionHistory)
@@ -749,20 +654,10 @@ def get_prediction_history(
 
 @app.delete("/history/{user_id}/{history_id}")
 def delete_prediction_history(
-    user_id: int,
     history_id: int,
+    user_id: int = Depends(history_owner),
     db: Session = Depends(get_db)
 ):
-    user = db.execute(
-        select(User).where(User.id == user_id)
-    ).scalar_one_or_none()
-
-    if not user:
-        raise HTTPException(
-            status_code=404,
-            detail="Không tìm thấy người dùng."
-        )
-
     history = db.execute(
         select(PredictionHistory).where(
             PredictionHistory.id == history_id,
@@ -787,19 +682,9 @@ def delete_prediction_history(
 
 @app.delete("/history/{user_id}")
 def delete_all_prediction_history(
-    user_id: int,
+    user_id: int = Depends(history_owner),
     db: Session = Depends(get_db)
 ):
-    user = db.execute(
-        select(User).where(User.id == user_id)
-    ).scalar_one_or_none()
-
-    if not user:
-        raise HTTPException(
-            status_code=404,
-            detail="Không tìm thấy người dùng."
-        )
-
     result = db.execute(
         delete(PredictionHistory).where(
             PredictionHistory.user_id == user_id

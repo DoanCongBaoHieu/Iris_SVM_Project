@@ -1,7 +1,4 @@
 (() => {
-    const apiBaseUrl = (window.location.hostname === "localhost" || window.location.hostname === "127.0.0.1")
-        ? "http://localhost:8000"
-        : "https://iris-svm-api-oar1.onrender.com";
     const links = Array.from(document.querySelectorAll(".navbar [data-nav-page]"));
     const page = document.body.dataset.page;
     const standaloneRoutes = {
@@ -43,47 +40,37 @@
     window.addEventListener("popstate", scrollToCurrentHash);
     if (window.location.hash) window.requestAnimationFrame(scrollToCurrentHash);
 
-    const username = localStorage.getItem("username");
-    const authProvider = localStorage.getItem("auth_provider");
-    const account = document.getElementById("user-account");
-    const usernameElement = document.getElementById("current-username");
-    const changePasswordButton = document.getElementById("change-password-button");
+    const guest = irisAccess.isGuest();
+    document.getElementById("user-account").classList.toggle("is-guest", guest);
+    document.getElementById("current-username").textContent = guest ? "Khách" : irisAccess.member.username;
+    document.getElementById("user-account").classList.remove("hidden");
+    document.getElementById("change-password-button").classList.toggle("hidden", guest);
+    document.getElementById("logout-button").classList.toggle("hidden", guest);
+    document.getElementById("guest-account").classList.toggle("hidden", !guest);
+    document.getElementById("guest-avatar").classList.toggle("hidden", !guest);
 
-    if (account && usernameElement) {
-        usernameElement.textContent = username;
-        account.classList.remove("hidden");
-    }
-    if (authProvider === "auth0" && changePasswordButton) {
-        changePasswordButton.classList.add("hidden");
-    }
-
-    function clearBatchPredictionSessionState() {
-        const keyPrefix = "iris-classifier:batch:v1:user:";
-        try {
-            for (let index = sessionStorage.length - 1; index >= 0; index -= 1) {
-                const key = sessionStorage.key(index);
-                if (key?.startsWith(keyPrefix)) sessionStorage.removeItem(key);
-            }
-        } catch (error) {
-            console.error("Unable to clear batch prediction session state:", error);
+    document.addEventListener("click", async event => {
+        if (event.target.closest("[data-leave-guest]") && guest) {
+            event.preventDefault();
+            irisAccess.leave();
+            return;
         }
-    }
-
-    document.addEventListener("click", event => {
-        if (event.target.closest("#change-password-button")) {
+        if (event.target.closest("#change-password-button") && !guest) {
             document.getElementById("change-password-modal")?.classList.remove("hidden");
         }
+        const logout = event.target.closest("#logout-button");
+        if (!logout || guest || logout.disabled) return;
 
-        if (!event.target.closest("#logout-button")) return;
-        clearBatchPredictionSessionState();
-        localStorage.removeItem("user_id");
-        localStorage.removeItem("username");
-        if (authProvider === "auth0") {
-            localStorage.removeItem("auth_provider");
-            const returnTo = `${apiBaseUrl}/auth/after-logout`;
-            window.location.assign(`${apiBaseUrl}/auth/logout?returnTo=${encodeURIComponent(returnTo)}`);
-        } else {
-            window.location.assign(new URL("login.html?v=9", document.baseURI));
+        logout.disabled = true;
+        const status = document.getElementById("logout-status");
+        status.textContent = "";
+        try {
+            const response = await irisAccess.request(`${irisAccess.baseUrl}/logout`, { method: "POST" });
+            if (!response.ok && response.status !== 401) throw new Error();
+            irisAccess.leave();
+        } catch {
+            status.textContent = "Không thể đăng xuất. Vui lòng thử lại.";
+            logout.disabled = false;
         }
     });
 })();
