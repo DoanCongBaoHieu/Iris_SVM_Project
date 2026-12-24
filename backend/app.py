@@ -1,6 +1,6 @@
 # === 1. IMPORTS ===
 from contextlib import asynccontextmanager
-from datetime import datetime, timezone
+from datetime import datetime, timedelta, timezone
 import hashlib
 import json
 import os
@@ -8,13 +8,11 @@ import secrets
 import time
 from pathlib import Path
 from threading import Lock
-from uuid import UUID
 
 import bcrypt
 from dotenv import load_dotenv
 from fastapi import Depends, FastAPI, HTTPException, Request
 from fastapi.middleware.cors import CORSMiddleware
-from fastapi.staticfiles import StaticFiles
 from itsdangerous import BadData, URLSafeTimedSerializer
 import joblib
 import numpy as np
@@ -25,14 +23,9 @@ from sqlalchemy.orm import Session
 from backend.database import Base, engine, get_db
 from backend.evaluation import get_evaluation_report
 from backend.models import LoginSession, PredictionHistory, User
-from backend.sso import SESSION_COOKIE, SSOService, SSOSettings, origin, router as sso_router
-from backend.sso_store import SSOMember
 
 # === 2. CONFIGURATION AND ENVIRONMENT ===
 load_dotenv(Path(__file__).resolve().parents[1] / ".env")
-
-sso_settings = SSOSettings.from_env()
-MemberSession = LoginSession | SSOMember
 
 SESSION_TTL = 8 * 60 * 60
 session_secret = os.getenv("IRIS_SESSION_SECRET", "")
@@ -46,17 +39,8 @@ session_signer = URLSafeTimedSerializer(
 
 @asynccontextmanager
 async def lifespan(app: FastAPI):
-    if sso_settings:
-        service = SSOService(sso_settings)
-        app.state.sso = service
-        try:
-            service.start()
-            yield
-        finally:
-            service.store.engine.dispose()
-    else:
-        create_database_tables()
-        yield
+    create_database_tables()
+    yield
 
 
 app = FastAPI(
@@ -65,19 +49,13 @@ app = FastAPI(
     version="1.0.0",
     lifespan=lifespan,
 )
-app.state.sso = None
-app.include_router(sso_router)
-app.mount("/app", StaticFiles(directory=Path(__file__).resolve().parents[1] / "frontend", html=True), name="frontend")
 app.add_middleware(
     CORSMiddleware,
-    allow_origins=[origin(sso_settings.frontend_url)] if sso_settings else [
+    allow_origins=[
         "http://127.0.0.1:5500",
         "http://localhost:5500",
-        "http://localhost:5501",
-        "http://127.0.0.1:5501",
         "https://iris-svm-frontend-alrz.onrender.com",
     ],
-    allow_credentials=bool(sso_settings),
     allow_methods=["GET", "POST", "DELETE"],
     allow_headers=["Authorization", "Content-Type"],
 )
@@ -86,10 +64,8 @@ app.add_middleware(
 @app.middleware("http")
 async def prevent_sensitive_response_caching(request: Request, call_next):
     response = await call_next(request)
-    if request.url.path.startswith(("/predict", "/history", "/session", "/login", "/logout", "/change-password", "/auth/")):
+    if request.url.path.startswith(("/predict", "/history", "/session", "/login", "/logout", "/change-password")):
         response.headers["Cache-Control"] = "no-store"
-    if request.url.path.startswith("/auth/sso/"):
-        response.headers["Referrer-Policy"] = "no-referrer"
     return response
 
 
@@ -119,14 +95,8 @@ def unauthorized():
     return HTTPException(401, "Phiên đăng nhập không hợp lệ hoặc đã hết hạn.", headers={"WWW-Authenticate": "Bearer"})
 
 
-def optional_session(request: Request, db: Session | None = Depends(get_db)) -> MemberSession | None:
+def optional_session(request: Request, db: Session = Depends(get_db)) -> LoginSession | None:
     values = request.headers.getlist("authorization")
-    if service := request.app.state.sso:
-        if values:
-            raise unauthorized()
-        if SESSION_COOKIE in request.cookies and request.method not in {"GET", "HEAD"}:
-            service.check_origin(request)
-        return service.member_from_request(request)
     if not values:
         return None
     scheme, _, token = values[0].partition(" ")
@@ -142,30 +112,16 @@ def optional_session(request: Request, db: Session | None = Depends(get_db)) -> 
     return session
 
 
-def require_session(session: MemberSession | None = Depends(optional_session)) -> MemberSession:
+def require_session(session: LoginSession | None = Depends(optional_session)) -> LoginSession:
     if session is None:
         raise unauthorized()
     return session
 
 
-def history_owner(user_id: str, session: MemberSession = Depends(require_session)):
-    try:
-        identifier = UUID(user_id) if isinstance(session, SSOMember) else int(user_id)
-    except ValueError:
-        raise HTTPException(422, "Mã tài khoản không hợp lệ.") from None
-    if identifier != session.user_id:
+def history_owner(user_id: int, session: LoginSession = Depends(require_session)):
+    if user_id != session.user_id:
         raise HTTPException(403, "Bạn không có quyền truy cập lịch sử của tài khoản này.")
-    return session
-
-
-def legacy_only(request: Request):
-    if request.app.state.sso:
-        raise HTTPException(404, "Phương thức này không khả dụng.")
-
-
-@app.get("/auth/config")
-def auth_config(request: Request):
-    return {"sso_enabled": request.app.state.sso is not None}
+    return user_id
 
 
 # === 4. MACHINE LEARNING MODELS ===
@@ -320,8 +276,7 @@ def model_evaluation():
 @app.post("/predict", dependencies=[Depends(limit_requests)])
 def predict(
     data: IrisInput,
-    request: Request,
-    session: MemberSession | None = Depends(optional_session),
+    session: LoginSession | None = Depends(optional_session),
     db: Session = Depends(get_db),
 ):
     features = np.array([[
@@ -373,18 +328,19 @@ def predict(
         comparison_results[kernel] = target_names[prediction]
 
     if session is not None:
-        values = {
-            "sepal_length": data.sepal_length, "sepal_width": data.sepal_width,
-            "petal_length": data.petal_length, "petal_width": data.petal_width,
-            "prediction": main_prediction, "species": main_result,
-            "comparison_kernels": data.kernels, "prediction_time_ms": round(prediction_time_ms, 4),
-        }
-        if isinstance(session, SSOMember):
-            request.app.state.sso.store.save_prediction(session.user_id, values)
-        else:
-            values["comparison_kernels"] = json.dumps(data.kernels)
-            db.add(PredictionHistory(user_id=session.user_id, **values))
-            db.commit()
+        history = PredictionHistory(
+            user_id=session.user_id,
+            sepal_length=data.sepal_length,
+            sepal_width=data.sepal_width,
+            petal_length=data.petal_length,
+            petal_width=data.petal_width,
+            prediction=main_prediction,
+            species=main_result,
+            comparison_kernels=json.dumps(data.kernels),
+            prediction_time_ms=round(prediction_time_ms, 4),
+        )
+        db.add(history)
+        db.commit()
 
     return {
         "main_result": main_result,
@@ -508,7 +464,7 @@ def predict_batch(data: BatchPredictionInput):
     }
 
 
-@app.get("/db-test", dependencies=[Depends(legacy_only)])
+@app.get("/db-test")
 def database_test(db: Session = Depends(get_db)):
 
     result = db.execute(text("SELECT 1"))
@@ -520,7 +476,7 @@ def database_test(db: Session = Depends(get_db)):
         "test": value
     }
 
-@app.post("/register", dependencies=[Depends(legacy_only)])
+@app.post("/register")
 def register(data: RegisterInput, db: Session = Depends(get_db)):
     username = data.username.strip()
     if len(username) < 3:
@@ -574,7 +530,7 @@ def password_matches(password: str, stored_hash: str | None) -> bool:
         return False
 
 
-@app.post("/login", dependencies=[Depends(legacy_only), Depends(limit_requests)])
+@app.post("/login", dependencies=[Depends(limit_requests)])
 def login(data: LoginInput, db: Session = Depends(get_db)):
     user = db.execute(
         select(User).where(func.lower(User.username) == data.username.strip().lower())
@@ -602,20 +558,20 @@ def login(data: LoginInput, db: Session = Depends(get_db)):
     }
 
 
-@app.get("/session", dependencies=[Depends(legacy_only)])
+@app.get("/session")
 def current_session(session: LoginSession = Depends(require_session), db: Session = Depends(get_db)):
     user = db.get(User, session.user_id)
     return {"user_id": user.id, "username": user.username}
 
 
-@app.post("/logout", dependencies=[Depends(legacy_only)])
+@app.post("/logout")
 def logout(session: LoginSession = Depends(require_session), db: Session = Depends(get_db)):
     db.delete(session)
     db.commit()
     return {"message": "Đã đăng xuất."}
 
 
-@app.post("/change-password", dependencies=[Depends(legacy_only)])
+@app.post("/change-password")
 def change_password(
     data: ChangePasswordInput,
     session: LoginSession = Depends(require_session),
@@ -638,14 +594,18 @@ def change_password(
 # === 6. HELPER FUNCTIONS ===
 def serialize_history_timestamp(created_at: datetime) -> str:
     if created_at.tzinfo is None:
-        created_at = created_at.replace(tzinfo=timezone.utc)
+        # SQL Server stores CURRENT_TIMESTAMP in server-local time; SQLite/PostgreSQL use UTC.
+        if engine.dialect.name == "mssql":
+            created_at = created_at.replace(
+                tzinfo=timezone(timedelta(hours=7))
+            )
+        else:
+            created_at = created_at.replace(tzinfo=timezone.utc)
 
     return created_at.isoformat()
 
 
 def deserialize_history_comparison_kernels(value):
-    if isinstance(value, list):
-        return value
     if not value:
         return None
     try:
@@ -657,64 +617,83 @@ def deserialize_history_comparison_kernels(value):
 
 @app.get("/history/{user_id}")
 def get_prediction_history(
-    request: Request,
-    session: MemberSession = Depends(history_owner),
-    db: Session = Depends(get_db),
+    user_id: int = Depends(history_owner),
+    db: Session = Depends(get_db)
 ):
-    if isinstance(session, SSOMember):
-        username = session.username
-        items = request.app.state.sso.store.history(session.user_id)
-    else:
-        username = db.get(User, session.user_id).username
-        items = db.execute(
-            select(*(column for column in PredictionHistory.__table__.c if column.name != "user_id"))
-            .where(PredictionHistory.user_id == session.user_id)
-            .order_by(PredictionHistory.created_at.desc())
-        ).mappings().all()
+    user = db.get(User, user_id)
+
+    histories = db.execute(
+        select(PredictionHistory)
+        .where(PredictionHistory.user_id == user_id)
+        .order_by(PredictionHistory.created_at.desc())
+    ).scalars().all()
 
     return {
-        "user_id": session.user_id,
-        "username": username,
-        "total": len(items),
+        "user_id": user.id,
+        "username": user.username,
+        "total": len(histories),
         "history": [
             {
-                **item,
-                "comparison_kernels": deserialize_history_comparison_kernels(item["comparison_kernels"]),
-                "created_at": serialize_history_timestamp(item["created_at"]),
+                "id": item.id,
+                "sepal_length": item.sepal_length,
+                "sepal_width": item.sepal_width,
+                "petal_length": item.petal_length,
+                "petal_width": item.petal_width,
+                "prediction": item.prediction,
+                "species": item.species,
+                "comparison_kernels": deserialize_history_comparison_kernels(
+                    item.comparison_kernels
+                ),
+                "prediction_time_ms": item.prediction_time_ms,
+                "created_at": serialize_history_timestamp(item.created_at)
             }
-            for item in items
-        ],
+            for item in histories
+        ]
     }
-
-
-def delete_owned_history(request, session, db, history_id=None):
-    if isinstance(session, SSOMember):
-        return request.app.state.sso.store.delete_history(session.user_id, history_id)
-    statement = delete(PredictionHistory).where(PredictionHistory.user_id == session.user_id)
-    if history_id is not None:
-        statement = statement.where(PredictionHistory.id == history_id)
-    result = db.execute(statement)
-    db.commit()
-    return result.rowcount or 0
 
 
 @app.delete("/history/{user_id}/{history_id}")
 def delete_prediction_history(
-    request: Request,
     history_id: int,
-    session: MemberSession = Depends(history_owner),
-    db: Session = Depends(get_db),
+    user_id: int = Depends(history_owner),
+    db: Session = Depends(get_db)
 ):
-    if not delete_owned_history(request, session, db, history_id):
-        raise HTTPException(404, "Không tìm thấy bản ghi lịch sử của tài khoản này.")
-    return {"message": "Đã xóa bản ghi lịch sử dự đoán.", "deleted": 1}
+    history = db.execute(
+        select(PredictionHistory).where(
+            PredictionHistory.id == history_id,
+            PredictionHistory.user_id == user_id
+        )
+    ).scalar_one_or_none()
+
+    if not history:
+        raise HTTPException(
+            status_code=404,
+            detail="Không tìm thấy bản ghi lịch sử của tài khoản này."
+        )
+
+    db.delete(history)
+    db.commit()
+
+    return {
+        "message": "Đã xóa bản ghi lịch sử dự đoán.",
+        "deleted": 1
+    }
 
 
 @app.delete("/history/{user_id}")
 def delete_all_prediction_history(
-    request: Request,
-    session: MemberSession = Depends(history_owner),
-    db: Session = Depends(get_db),
+    user_id: int = Depends(history_owner),
+    db: Session = Depends(get_db)
 ):
-    count = delete_owned_history(request, session, db)
-    return {"message": f"Đã xóa {count} bản ghi lịch sử dự đoán.", "deleted": count}
+    result = db.execute(
+        delete(PredictionHistory).where(
+            PredictionHistory.user_id == user_id
+        )
+    )
+    deleted_count = result.rowcount or 0
+    db.commit()
+
+    return {
+        "message": f"Đã xóa {deleted_count} bản ghi lịch sử dự đoán.",
+        "deleted": deleted_count
+    }

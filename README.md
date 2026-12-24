@@ -110,47 +110,6 @@ $env:IRIS_TEST_DATABASE_URL = "postgresql://iris_local@127.0.0.1:55439/iris_acce
 .\.venv\Scripts\python.exe -m unittest backend.test_access -v
 ```
 
-## HIEU ID và dữ liệu tập trung (DA1)
-
-- `SSO_ENABLED=false` (mặc định): giữ đăng nhập nội bộ, `DATABASE_URL` và lịch sử cũ.
-- `SSO_ENABLED=true`: chỉ dùng HIEU ID và các bảng trong schema `iris`. Không đọc, tạo bảng hoặc ghi vào database cũ. Lịch sử cũ không tự di chuyển.
-- Khách vẫn dự đoán mà không gửi cookie xác thực hoặc ghi lịch sử. Thành viên lưu dự đoán đơn theo UUID của `auth.users`. CSV giữ nguyên hành vi trước đây: không ghi vào lịch sử database.
-
-### Thiết lập Supabase
-
-1. Chạy [migration 001](migrations/001_iris_supabase.sql) bằng quyền quản trị trong SQL Editor khi sẵn sàng. Không chạy migration bằng role API. Tạo mật khẩu riêng cho `iris_app_runtime` bằng công cụ quản trị được phép (ví dụ `\password iris_app_runtime` trong psql); không lưu mật khẩu vào SQL hoặc Git.
-2. Điền `SUPABASE_DATABASE_URL` bằng URL PostgreSQL của role đó, không dùng URL của `postgres` hay role quản trị. Với [Supavisor session pooler](https://supabase.com/docs/guides/database/connecting-to-postgres), dùng tên `iris_app_runtime.<project-ref>` và cổng 5432. Dùng TLS, ưu tiên `sslmode=verify-full` với CA theo cấu hình kết nối. Nếu migration, RLS hoặc quyền runtime không đúng, API dừng ở bước khởi động.
-3. Điền `SUPABASE_URL`, `SSO_CLIENT_ID`, `SSO_CLIENT_SECRET` của OAuth client **DA1**, `SSO_REDIRECT_URI=http://localhost:8001/auth/sso/callback`, `SSO_FRONTEND_URL=http://localhost:5501`, và secret ngẫu nhiên riêng `IRIS_SESSION_SECRET`. Bật `SSO_ENABLED=true` sau khi hoàn thành cấu hình; giữ nguyên `DATABASE_URL` để có thể quay lại chế độ cũ.
-4. Cổng HIEU ID phải phục vụ `/oauth/consent` theo [luồng OAuth của Supabase](https://supabase.com/docs/guides/auth/oauth-server/oauth-flows). Nút **Đăng ký** của Iris bắt đầu cùng yêu cầu OAuth và chuyển sang cổng; cổng cần có lựa chọn đăng ký và giữ `authorization_id` qua bước xác minh email. Nếu discovery không công bố `prompt=create`, Iris không ép nhà cung cấp mở màn hình đăng ký riêng.
-
-Phiên Iris nằm trong cookie HttpOnly riêng, không chứa token Supabase; backend chỉ dùng ID token đã xác minh. Phiên hết hạn không muộn hơn ID token tại callback. **Thoát** chỉ thu hồi phiên Iris, không đăng xuất khỏi HIEU ID.
-
-### Chạy local và triển khai Render
-
-Chạy lần lượt trong hai terminal, từ thư mục gốc:
-
-```powershell
-.\.venv\Scripts\python.exe -m pip install -r requirements.txt
-.\.venv\Scripts\python.exe -m uvicorn backend.app:app --host 127.0.0.1 --port 8001 --no-access-log
-```
-
-```powershell
-.\.venv\Scripts\python.exe -m http.server 5501 --bind 127.0.0.1 --directory frontend
-```
-
-Mở http://localhost:5501/login-form.html. Dùng **localhost** nhất quán cho Iris, callback và HIEU ID khi thử SSO.
-
-Trên Render, cách đơn giản để dùng cookie mà không phụ thuộc cookie bên thứ ba là phục vụ giao diện có sẵn tại `/app/` trên **cùng origin API**. Đặt `SSO_FRONTEND_URL=https://<api-host>/app` và `SSO_REDIRECT_URI=https://<api-host>/auth/sso/callback`; đăng ký callback HTTPS chính xác với OAuth client DA1 và thêm các biến như trên vào backend. Giữ `PORT` động trong lệnh khởi động, có thể thêm `--no-access-log` để không ghi query callback. Khi dùng SSO, chia sẻ URL `https://<api-host>/app/login-form.html` thay cho frontend tĩnh khác site.
-
-### Kiểm thử SSO không cần Supabase thật
-
-Trong PostgreSQL **local dành riêng cho kiểm thử** tại `127.0.0.1:55439`, dùng role quản trị test `iris_local` và database `iris_sso_test`. Tạo schema thử `auth` và bảng tối thiểu `auth.users(id uuid PRIMARY KEY)`, rồi chạy migration 001 vào database này. Role runtime test `iris_app_runtime` phải kết nối được tới cụm local. Bài kiểm thử tạo nhà cung cấp OIDC giả lập và dữ liệu người dùng giả; chạy riêng với bộ test chế độ cũ:
-
-```powershell
-$env:IRIS_TEST_SSO_ADMIN_URL = "postgresql://iris_local@127.0.0.1:55439/iris_sso_test"
-.\.venv\Scripts\python.exe -m unittest backend.test_sso -v
-```
-
 ## Prediction API
 
 `POST /predict` always runs the separately saved main SVM model. Optional comparison kernels are supplied in `kernels`; an empty list still returns the main prediction.

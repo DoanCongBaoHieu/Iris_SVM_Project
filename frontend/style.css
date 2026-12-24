@@ -45,6 +45,10 @@
 .navbar a:hover { background: var(--surface-blue); color: var(--blue-text); }
 .navbar a[aria-current="location"] { background: var(--soft-pink); color: var(--rose-text); }
 .header-actions { display: flex; align-items: center; justify-content: flex-end; gap: 12px; }
+.api-status { display: flex; align-items: center; gap: 8px; color: var(--text-secondary); font-size: 12px; white-space: nowrap; }
+.status-dot { width: 8px; height: 8px; flex: 0 0 auto; border-radius: 50%; background: var(--success); }
+.api-status[data-state="checking"] .status-dot { background: var(--warning); }
+.api-status[data-state="offline"] .status-dot { background: var(--error); }
 .user-account { display: flex; align-items: center; gap: 8px; border-left: 1px solid var(--border); padding-left: 12px; }
 .account-label { color: var(--text-muted); font-size: 11px; }
 .current-username { max-width: 112px; overflow: hidden; color: var(--text); font-size: 13px; text-overflow: ellipsis; white-space: nowrap; }
@@ -477,6 +481,8 @@ body[data-page="introduction"] .contact-profile-image { border-color: var(--bord
     .brand-mark { width: 28px; }
     .brand-copy strong { font-size: 16px; }
     .brand-kicker { font-size: 11px; }
+    .api-status { font-size: 0; }
+    .status-dot { width: 9px; height: 9px; }
     .account-label, .current-username { display: none; }
     .user-account { border: 0; padding: 0; }
     .navbar { gap: 0; }

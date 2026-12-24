@@ -1,11 +1,11 @@
 const COMPONENT_PATHS = {
     "account-modal": "components/account-modal.html?v=1",
-    "api-footer": "components/api-footer.html?v=16",
+    "api-footer": "components/api-footer.html?v=15",
     "batch-prediction": "components/batch-prediction.html?v=10",
     "contact-footer": "components/contact-footer.html?v=3",
     dataset: "components/dataset.html?v=11",
     evaluation: "components/evaluation.html?v=15",
-    header: "components/header.html?v=19",
+    header: "components/header.html?v=18",
     history: "components/history.html?v=11",
     "model-info": "components/model-info.html?v=13",
     prediction: "components/prediction.html?v=18",
@@ -50,7 +50,7 @@ document.addEventListener("DOMContentLoaded", async () => {
         const access = await irisAccess.initialize();
         if (access === false) location.replace("login.html");
         if (!access) return;
-        if (!irisAccess.isGuest() && !irisAccess.sso) components.push("account-modal");
+        if (!irisAccess.isGuest()) components.push("account-modal");
 
         const uniqueComponents = [...new Set(components)];
         const unknownComponents = uniqueComponents.filter(name => !COMPONENT_PATHS[name]);
@@ -65,7 +65,7 @@ document.addEventListener("DOMContentLoaded", async () => {
             if (history && emptyState) history.replaceChildren(emptyState.content.cloneNode(true));
             document.getElementById("guest-prediction-note")?.classList.remove("hidden");
         }
-        await loadScript("site-shell.js?v=17");
+        await loadScript("site-shell.js?v=16");
 
         for (const src of (page.dataset.scripts || "").split(",").map(item => item.trim()).filter(Boolean)) {
             await loadScript(src);

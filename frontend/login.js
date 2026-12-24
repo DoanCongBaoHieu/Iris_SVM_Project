@@ -44,10 +44,6 @@ function hideLoginError() {
 
 async function login() {
     if (loginButton.disabled) return;
-    if (irisAccess.sso) {
-        irisAccess.beginSSO();
-        return;
-    }
     hideLoginError();
 
     const username = usernameInput.value.trim();
@@ -115,32 +111,3 @@ guestButton.addEventListener("click", () => {
         }
     });
 });
-const signupLink = document.getElementById("signup-link");
-
-async function prepareLogin() {
-    const failed = new URLSearchParams(location.search).get("login") === "failed";
-    if (failed) showLoginError("Không thể hoàn tất đăng nhập. Vui lòng thử lại.");
-    try {
-        const sso = await irisAccess.loadMode();
-        if (sso) {
-            signupLink.href = API_BASE_URL + "/auth/sso/login?register=true";
-            signupLink.addEventListener("click", event => {
-                event.preventDefault();
-                irisAccess.beginSSO(true);
-            });
-            if (!failed && !irisAccess.isGuest() && await irisAccess.initialize()) {
-                location.replace("index.html");
-                return;
-            }
-        } else {
-            document.querySelectorAll("[data-local-login]").forEach(field => field.classList.remove("hidden"));
-        }
-        signupLink.classList.remove("hidden");
-        document.getElementById("signup-prompt").classList.remove("hidden");
-        loginButton.disabled = false;
-    } catch {
-        showLoginError("Không thể kết nối để đăng nhập. Bạn vẫn có thể truy cập với tư cách khách.");
-    }
-}
-
-prepareLogin();
