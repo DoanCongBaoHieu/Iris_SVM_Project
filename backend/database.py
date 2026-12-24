@@ -4,6 +4,7 @@ from pathlib import Path
 
 from dotenv import load_dotenv
 from sqlalchemy import create_engine
+from sqlalchemy.engine import make_url
 from sqlalchemy.orm import sessionmaker, declarative_base
 
 
@@ -12,45 +13,19 @@ BASE_DIR = Path(__file__).resolve().parents[1]
 load_dotenv(BASE_DIR / ".env")
 
 
-DATABASE_URL = os.getenv("DATABASE_URL", "").strip()
-if not DATABASE_URL:
-    raise RuntimeError(
-        "DATABASE_URL chưa được cấu hình. Hãy thêm External Database URL "
-        "của PostgreSQL vào file .env ở thư mục gốc dự án."
-    )
-
-# SQLAlchemy dùng driver psycopg cho PostgreSQL. Render có thể cung cấp
-# URL theo dạng postgres://, trong khi SQLAlchemy cần postgresql+psycopg://.
-if DATABASE_URL.startswith("postgres://"):
-    DATABASE_URL = DATABASE_URL.replace(
-        "postgres://",
-        "postgresql+psycopg://",
-        1
-    )
-elif DATABASE_URL.startswith("postgresql://"):
-    DATABASE_URL = DATABASE_URL.replace(
-        "postgresql://",
-        "postgresql+psycopg://",
-        1
-    )
-elif not DATABASE_URL.startswith("postgresql+psycopg://"):
-    raise RuntimeError(
-        "Chỉ hỗ trợ PostgreSQL. DATABASE_URL phải bắt đầu bằng "
-        "postgres://, postgresql:// hoặc postgresql+psycopg://."
-    )
+def legacy_engine():
+    if os.getenv("SSO_ENABLED", "false").strip().lower() == "true":
+        return None
+    database_url = os.getenv("DATABASE_URL", "").strip()
+    if not database_url:
+        raise RuntimeError("DATABASE_URL chưa được cấu hình cho chế độ đăng nhập nội bộ.")
+    url = make_url(database_url)
+    if url.drivername not in {"postgres", "postgresql", "postgresql+psycopg"}:
+        raise RuntimeError("DATABASE_URL phải là URL PostgreSQL.")
+    return create_engine(url.set(drivername="postgresql+psycopg"), pool_pre_ping=True)
 
 
-# === 3. DATABASE ENGINE AND SESSION ===
-
-engine_kwargs = {
-    "echo": False,
-    "pool_pre_ping": True,
-}
-
-engine = create_engine(
-    DATABASE_URL,
-    **engine_kwargs
-)
+engine = legacy_engine()
 
 
 SessionLocal = sessionmaker(
@@ -65,6 +40,9 @@ Base = declarative_base()
 
 # === 4. DATABASE DEPENDENCIES ===
 def get_db():
+    if engine is None:
+        yield None
+        return
     db = SessionLocal()
 
     try:

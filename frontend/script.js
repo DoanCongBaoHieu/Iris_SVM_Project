@@ -13,54 +13,6 @@ const API_ENDPOINTS = {
     predict: `${API_BASE_URL}/predict`
 };
 
-const apiStatus = document.querySelector(".api-status");
-
-async function updateApiStatus() {
-    if (!apiStatus) {
-        return;
-    }
-
-    const statusText = apiStatus.querySelector("[data-api-status-text]");
-    const controller = new AbortController();
-    const timeoutId = setTimeout(() => controller.abort(), 10000);
-
-    apiStatus.dataset.state = "checking";
-    statusText.textContent = "Đang kiểm tra API...";
-
-    try {
-        const response = await fetch(API_BASE_URL, {
-            cache: "no-store",
-            signal: controller.signal
-        });
-
-        if (!response.ok) {
-            throw new Error(`API phản hồi HTTP ${response.status}`);
-        }
-
-        apiStatus.dataset.state = "online";
-        statusText.textContent = "API đang hoạt động";
-    } catch (error) {
-        apiStatus.dataset.state = "offline";
-        statusText.textContent = "API không hoạt động";
-        console.error("Không thể kết nối API:", error);
-    } finally {
-        clearTimeout(timeoutId);
-    }
-}
-
-updateApiStatus();
-setInterval(() => {
-    if (document.visibilityState === "visible") {
-        updateApiStatus();
-    }
-}, 300000);
-document.addEventListener("visibilitychange", () => {
-    if (document.visibilityState === "visible") {
-        updateApiStatus();
-    }
-});
-
-
 // ======================================================
 // 2. LÃ¡ÂºÂ¤Y CÃƒÂC PHÃ¡ÂºÂ¦N TÃ¡Â»Â¬ HTML
 // ======================================================
@@ -1352,9 +1304,9 @@ async function loadPredictionHistory() {
     const currentUserId =
         irisAccess.member?.user_id;
 
-    const userId = Number(currentUserId);
+    const userId = currentUserId;
 
-    if (!currentUserId || !Number.isInteger(userId) || userId <= 0) {
+    if (!userId) {
 
         showHistoryMessage(
             "Phiên đăng nhập không hợp lệ.",
@@ -1396,7 +1348,7 @@ async function loadPredictionHistory() {
 
         const response =
             await irisAccess.request(
-                `${API_BASE_URL}/history/${userId}`
+                `${API_BASE_URL}/history/${encodeURIComponent(userId)}`
             );
 
 

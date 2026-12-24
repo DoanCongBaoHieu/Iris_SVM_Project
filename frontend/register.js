@@ -7,11 +7,7 @@
 // 1. CẤU HÌNH API
 // ======================================================
 
-const API_BASE_URL =
-    (window.location.hostname === "localhost" ||
-     window.location.hostname === "127.0.0.1")
-        ? "http://localhost:8000"
-        : "https://iris-svm-api-oar1.onrender.com";
+const API_BASE_URL = irisAccess.baseUrl;
 
 
 // ======================================================
@@ -202,6 +198,7 @@ function validateRegisterInput() {
 // ======================================================
 
 async function register() {
+    if (registerButton.disabled) return;
 
     clearRegisterMessage();
 
@@ -345,4 +342,16 @@ registerButton.addEventListener(
         }
     );
 
+});
+
+irisAccess.loadMode().then(sso => {
+    if (sso) {
+        irisAccess.beginSSO(true);
+        return;
+    }
+    document.querySelector("main").hidden = false;
+    registerButton.disabled = false;
+}).catch(() => {
+    document.querySelector("main").hidden = false;
+    showRegisterMessage("Không thể tải trang đăng ký. Vui lòng thử lại.", "error");
 });
